@@ -1,7 +1,8 @@
 /**
  * Over-limit reads: a file above the editable threshold (`MAX_EDITABLE_BYTES`)
  * is never handed to a viewer as a document. The viewer that owns its
- * extension still renders, but as the read-only paged preview — so the pane
+ * extension still renders (HTML defaults to its sandboxed saved-file preview,
+ * with paged source on demand); other files use the paged preview, so the pane
  * carries the too-large notice and a download link, and there is NO editor at
  * all: no CodeMirror instance and no save surface. This replaces the retired
  * #732 premise (a capped read rendered a read-only editor over a prefix of the
@@ -15,12 +16,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { act } from 'react-dom/test-utils'
 import type { Context } from '../src/context-types.ts'
-import { downloadUrl } from '../src/client/api.ts'
+import { downloadUrl, htmlUrl } from '../src/client/api.ts'
+import { EditorState } from '@codemirror/state'
+import { HTML_IFRAME_SANDBOX } from '../src/client/html-preview.ts'
 import { LargeFileView, MAX_PREVIEW_ROWS } from '../src/client/LargeFileView.tsx'
 import { TextEditor } from '../src/client/TextEditor.tsx'
 import { createSidebarStore } from '../src/client/state.ts'
 import { attachLocale, t } from '../src/client/locales.ts'
-import { formatByteSize, MAX_EDITABLE_LABEL } from '../src/editor-limits.ts'
+import { formatByteSize, MAX_EDITABLE_LABEL, MAX_EDITABLE_BYTES, hasOverlongLine } from '../src/editor-limits.ts'
 import { renderRoot, setupReactAct } from './test-utils.ts'
 import type { FileViewerProps } from '../src/client/service.ts'
 
@@ -93,6 +96,77 @@ afterEach(() => {
 })
 
 describe('TextEditor over-limit preview', () => {
+  it.each([567_000, 567 * 1024, MAX_EDITABLE_BYTES + 1])('previews %i-byte HTML and pages its source without CodeMirror', async (bytes) => {
+    attachLocale(new FakeLocale())
+    const prefix = '<!doctype html><html><body><h1>Long HTML</h1><!--'
+    const suffix = '--></body></html>'
+    const source = prefix + 'x'.repeat(bytes - prefix.length - suffix.length) + suffix
+    expect(new TextEncoder().encode(source)).toHaveLength(bytes)
+    expect(source).not.toContain('\n')
+    expect(hasOverlongLine(source)).toBe(true)
+    const reason = bytes > MAX_EDITABLE_BYTES ? 'size' : 'line'
+    const props = viewerProps({ viewerId: 'html', path: '/p/long.html', size: bytes, largeFile: { size: bytes, reason } })
+    const createState = vi.spyOn(EditorState, 'create')
+    readPage.mockResolvedValueOnce(page(source.slice(0, 256 * 1024), 0, 256 * 1024, false))
+      .mockResolvedValueOnce(page(source.slice(256 * 1024), 256 * 1024, bytes, true))
+    const { container, unmount } = renderRoot(createElement(TextEditor, props))
+    const clickMode = (label: string) => {
+      const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent === label)
+      expect(button).toBeDefined()
+      act(() => { button!.click() })
+    }
+    try {
+      const frame = container.querySelector('iframe')!
+      expect(frame).not.toBeNull()
+      expect(frame.getAttribute('src')).toBe(htmlUrl(SCOPE, props.path))
+      expect(frame.getAttribute('sandbox')).toBe(HTML_IFRAME_SANDBOX)
+      expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin')
+      expect(readPage).not.toHaveBeenCalled()
+      clickMode(t('edit'))
+      await flush()
+      expect(container.querySelector('iframe')).toBeNull()
+      expect(container.querySelector('a[download]')).not.toBeNull()
+      expect(readPage).toHaveBeenCalledWith(SCOPE, props.path, 0)
+      // A short viewport auto-appends the next page in jsdom.
+      expect(readPage).toHaveBeenCalledWith(SCOPE, props.path, 256 * 1024)
+      clickMode(t('preview'))
+      expect(container.querySelector('iframe')).not.toBeNull()
+      expect(container.querySelector('a[download]')).toBeNull()
+      expect(container.querySelector('.cm-editor')).toBeNull()
+      expect(container.querySelector('button[aria-label="Save"]')).toBeNull()
+      expect(createState).not.toHaveBeenCalled()
+    } finally {
+      unmount()
+      createState.mockRestore()
+    }
+  })
+
+  it('reports read-only HTML modes to the host and never creates an editor even with content', async () => {
+    attachLocale(new FakeLocale())
+    const onToolbarState = vi.fn()
+    const onToolbarControls = vi.fn()
+    const props = viewerProps({ viewerId: 'html', path: '/p/long.html', content: '<p>unexpected content</p>',
+      largeFile: { size: 567_000, reason: 'line' }, toolbar: 'host', onToolbarState, onToolbarControls, visible: false })
+    const createState = vi.spyOn(EditorState, 'create')
+    const { container, root, unmount } = renderRoot(createElement(TextEditor, props))
+    try {
+      expect(onToolbarState).toHaveBeenLastCalledWith(expect.objectContaining({ modes: true, editable: false, largeFile: true, mode: 'preview' }))
+      const controls = onToolbarControls.mock.calls.at(-1)![0]
+      act(() => { controls.setMode('edit') })
+      expect(container.querySelector('iframe')).toBeNull()
+      expect(container.querySelector('a[download]')).not.toBeNull()
+      expect(readPage).not.toHaveBeenCalled()
+      act(() => { controls.setMode('preview') })
+      act(() => { root.render(createElement(TextEditor, { ...props, mtimeMs: 2 })) })
+      expect(container.querySelector('iframe')).not.toBeNull()
+      expect(container.querySelector('.cm-editor')).toBeNull()
+      expect(createState).not.toHaveBeenCalled()
+    } finally {
+      unmount()
+      createState.mockRestore()
+    }
+  })
+
   it('renders the paged preview: notice + download link, no editor and no save', async () => {
     attachLocale(new FakeLocale())
     readPage.mockResolvedValue({
@@ -162,12 +236,12 @@ describe('TextEditor over-limit preview', () => {
     }
   })
 
-  it('keeps the CodeMirror editor and its save button for an editable load', async () => {
+  it.each(['code', 'html'])('keeps the CodeMirror editor and its save button for editable %s', async (viewerId) => {
     attachLocale(new FakeLocale())
     // (d) The contrast that gives the assertions above their meaning: the same
     // component, only without `largeFile`, mounts the editor and offers save.
     const { container, unmount } = renderRoot(
-      createElement(TextEditor, viewerProps({ content: 'hello\n', size: 6 })),
+      createElement(TextEditor, viewerProps({ viewerId, content: 'hello\n', size: 6 })),
     )
     try {
       expect(container.querySelector('.cm-editor')).not.toBeNull()

@@ -392,7 +392,7 @@ export function TextEditor(props: FileViewerProps) {
   // so a scheme flip reconfigures only that part — the document, undo
   // history and scroll position survive.
   useEffect(() => {
-    if (content === undefined) return
+    if (readOnly || content === undefined) return
     const host = hostRef.current
     if (host === null) return
     const language = languageForPath(path)
@@ -537,7 +537,7 @@ export function TextEditor(props: FileViewerProps) {
     // tab's lifetime, and the dark flip is handled by the reconfigure
     // effect below (recreating the view here would drop the draft).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [content, path])
+  }, [content, path, readOnly])
 
   /**
    * Put the edit-mode scroll position back after the view was disturbed (a
@@ -1027,17 +1027,17 @@ export function TextEditor(props: FileViewerProps) {
       rect.top,
     )
   }
-  const editable = content !== undefined
+  const editable = !readOnly && content !== undefined
   /**
    * Whether the preview/edit toggle applies. It needs BOTH surfaces to exist:
-   * a read-only paged preview has no editor to switch to, and the `code`
-   * catch-all has no preview to switch to.
+   * HTML can always preview the saved file, with paged read-only source above
+   * the edit limit. Other read-only viewers and the code catch-all cannot toggle.
    */
-  const toggleable = !readOnly && (markdown || html || jsonl)
+  const toggleable = html || (!readOnly && (markdown || jsonl))
   /** A non-CodeMirror surface currently owns the pane (markdown/html render, or
    *  the JSONL record list): the CodeMirror host stays mounted but hidden, so
    *  unsaved edits survive the round trip. */
-  const showingPreview = !readOnly && mode === 'preview' && (markdown || html || jsonl)
+  const showingPreview = mode === 'preview' && toggleable
   const saveLabel = saveState === 'saving' ? t('loading') : saveState === 'saved' ? t('saved') : saveState === 'failed' ? t('saveFailed') : ''
   // Per-feature sandbox escape hatch: the global side card setting (warned)
   // plus a per-surface temporary unlock. The unlock state starts at the
@@ -1072,11 +1072,10 @@ export function TextEditor(props: FileViewerProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hostToolbar])
 
-  // Above the editable threshold there is no document to edit: the viewer is
-  // the read-only paged preview and nothing else. Returning before the editor
-  // subtree exists is deliberate — it is what guarantees no CodeMirror state
-  // can be built for a file we never loaded.
-  if (readOnly && largeFile !== undefined) {
+  // Non-HTML over-limit files keep the paged-only surface. HTML can preview
+  // the saved file through its existing route without loading an edit buffer;
+  // its source mode below uses the same pager, never a CodeMirror host.
+  if (readOnly && !html && largeFile !== undefined) {
     return (
       <LargeFileView
         scope={scope}
@@ -1156,6 +1155,16 @@ export function TextEditor(props: FileViewerProps) {
             ref={hostRef}
           />
         </>
+      )}
+      {html && mode === 'edit' && largeFile !== undefined && (
+        <LargeFileView
+          scope={scope}
+          path={path}
+          size={largeFile.size}
+          reason={largeFile.reason}
+          visible={props.visible !== false}
+          revision={props.mtimeMs ?? 0}
+        />
       )}
       {jsonl && mode === 'preview' && (
         <LargeFileView
