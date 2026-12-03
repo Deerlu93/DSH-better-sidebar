@@ -125,6 +125,11 @@ dist
 # Stores VSCode versions used for testing VSCode extensions
 .vscode-test
 
+# Plugin-local caches, isolated DSH validation, and generated deliverables
+/.validation/
+/artifacts/
+/patches/
+
 # pnpm
 .pnpm-store
 

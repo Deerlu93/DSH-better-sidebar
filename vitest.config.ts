@@ -46,6 +46,11 @@ export default defineConfig({
     // node_modules/dist/etc. excludes must be restated here.
     exclude: [
       'tests/e2e/**',
+      // Repository-local isolated hosts, caches and generated deliverables.
+      '.validation/**',
+      '.pnpm-store/**',
+      'artifacts/**',
+      'patches/**',
       // Local dev worktrees (pnpm/DSH-style task branches) may carry stale
       // code against this checkout's node_modules — never collect them.
       '**/.worktrees/**',

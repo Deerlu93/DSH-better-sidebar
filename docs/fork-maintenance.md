@@ -11,6 +11,20 @@ This fork preserves upstream v0.33.0 (0f4b87c49dc6ae4aef7371be0a78f9d277a7b4e0).
 - tests/e2e/large-html.e2e.ts: packed plugin on a separate real DSH instance + Chromium.
 - Sandbox and thresholds remain unchanged. Existing explicit unsafe-preview preferences are not altered.
 
+## Repository-local layout / 所有相关内容均在本仓库内
+
+All development, validation and generated output belongs under this repository root, never in sibling directories:
+
+- `src/`, `tests/`, `scripts/`: maintained source and regression tests.
+- `.validation/`: isolated DSH homes, clean test CLI, browser binaries, logs and downloaded verification assets.
+- `artifacts/`: built tgz, checksums, screenshots and verification report.
+- `patches/`: exported portable patches.
+- `.pnpm-store/`, `node_modules/`: local dependency store and development dependencies.
+
+Generated outputs and caches are gitignored; only source, tests and maintenance documentation are committed. Historical validation logs retain their original absolute paths as evidence, but new runs must use the repository-local directories above. Retired scratch profiles should be recreated rather than reused after relocation.
+
+When running commands from the repository root, use `$PWD/.validation`, `$PWD/.pnpm-store`, `--pack-destination ./artifacts` and `DSH_HOME_BASE=$PWD/.validation`. Do not use parent-directory output paths.
+
 ## Local maintenance / 本地维护
 
 Keep origin pointing to Deerlu93/DSH-better-sidebar and upstream pointing to omdsh-dev/DSH-better-sidebar. Do not force-push or merge latest upstream into this pinned patch without reviewing the diff. For further maintenance, branch from this patch line, run the gates, then advance the patch suffix and all three version fields together.
